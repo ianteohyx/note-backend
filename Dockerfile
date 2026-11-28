@@ -32,7 +32,11 @@ EXPOSE 8080
 
 # JAVA_OPTS lets you pass heap sizing etc. at `docker run` time,
 # e.g. -e JAVA_OPTS="-Xmx512m -Xms256m"
-ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS -jar app.jar"]
+# `sh -c` is only here so $JAVA_OPTS gets expanded. `exec` makes java REPLACE the shell, so it
+# becomes PID 1 and receives SIGTERM from `docker stop` / ECS directly. Without it, sh stays as
+# PID 1, never forwards the signal, and every stop ends in SIGKILL after the stop timeout
+# (exit code 137) with no graceful shutdown.
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar app.jar"]
 
 # Basic TCP-level liveness probe (no actuator dependency yet — see README/CLAUDE.md
 # note below if you add spring-boot-starter-actuator later, switch this to

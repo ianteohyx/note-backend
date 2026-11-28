@@ -17,6 +17,7 @@
 9. [Configuration & Environment](#configuration--environment)
 10. [Containerization](#containerization)
 11. [AWS Hosting](#aws-hosting)
+12. [CI/CD (GitHub Actions)](#cicd-github-actions)
 
 ---
 
@@ -566,3 +567,63 @@ All resources live in `ap-southeast-2`; CloudFront is global.
 - Automated daily backups with point-in-time recovery
 - Multi-AZ failover option
 - No operational overhead managing MySQL installation, updates, disk
+
+## CI/CD (GitHub Actions)
+
+### Pipeline
+
+```
+Pull request   ──► test            (./mvnw -B test)
+Merge to main  ──► test ──► deploy (GitHub environment: production)
+                              ├─ assume an AWS role through OIDC (no stored keys)
+                              ├─ docker build for linux/amd64 → push to ECR, tag = commit SHA
+                              ├─ copy the current task definition, replace only the image
+                              └─ update the ECS service and wait until it is stable (rolling 100/200)
+```
+
+Defined in `.github/workflows/ci-cd.yml`. A pull request only runs the tests and never touches AWS; the `deploy` job runs only for a push to `main` and only if `test` passed.
+
+### Why OIDC instead of AWS access keys
+
+GitHub issues each deploy job a short-lived signed token that says which repo and environment it is running for. AWS trusts GitHub as an identity provider and swaps that token for temporary credentials of a role. Nothing long-lived is stored in GitHub, so there is no key to leak or rotate. The role's trust policy accepts only `repo:<owner>/note-backend:environment:production`, so a different repo, or a job that does not run in the `production` environment, cannot assume it.
+
+### Least-privilege deploy role
+
+The role can only push to the one ECR repository, register task definitions, update the one ECS service, and `iam:PassRole` the task execution role (restricted to ECS tasks). It has no access to RDS, S3, or IAM management. If the pipeline were compromised, the damage is limited to "deploy a bad image to this service."
+
+### GitHub environment `production`
+
+The deploy job declares `environment: production`. That name is what ends up in the OIDC token, so the trust policy can check it. It is also the place to add a required-reviewer approval or to restrict which branches may deploy. The AWS role ARN is stored as a repository **variable**, not a secret, because an ARN is not sensitive and the trust policy is what protects the role.
+
+### Image tag is the commit SHA, not `latest`
+
+Every image is pushed as `note-backend-app:<git sha>`. A deploy is traceable to an exact commit, each task definition revision points at a different immutable image, and a rollback is simply "run the previous revision." `latest` would be overwritten and hide which code is running.
+
+### Task definition: copy the live one and replace only the image
+
+The pipeline downloads the latest registered revision with `describe-task-definition`, replaces the image, and registers the result as a new revision. Environment variables, secrets (SSM), memory and ports stay exactly as configured in AWS, so the repo holds no copy of them that can drift. Trade-off: the task definition's settings are not reviewed in git.
+
+### One deploy at a time
+
+The deploy job uses a `concurrency` group with `cancel-in-progress: false`: a second deploy waits for the first, and a running deploy is never cancelled halfway. Pull request runs, by contrast, are cancelled when a newer commit arrives.
+
+### What keeps a bad release from taking the app down
+
+- **Rolling update (min 100 % / max 200 %)** keeps the old task serving until the new one is healthy in the target group.
+- **Deployment circuit breaker with rollback** is on. After 3 failed task launches the deployment is marked failed and the service returns to the last good revision.
+- **Health check grace period 400 s.** The app takes about 100 s to boot on this task size, and the target must then pass its checks; with the earlier 200 s grace, ECS killed the new task before it could turn healthy.
+- **Target group health check:** `/actuator/health/liveness` (no DB check, so a DB blip does not take every task out of the load balancer), interval 15 s, healthy threshold 2, timeout 10 s, deregistration delay 30 s.
+- **Manual rollback:** point the ECS service at the previous task definition revision.
+
+### What the pipeline does not do
+
+- It does not create or change infrastructure (ALB, ECS service, RDS, IAM). That is done in the AWS console.
+- It does not touch the database schema (production runs `ddl-auto=validate`).
+- The only test stage is the unit tests; there is no integration test against a real database before deploy.
+- The frontend is a separate repo with its own pipeline (S3 sync + CloudFront invalidation).
+
+### Clean shutdown: `exec` so the JVM is PID 1
+
+The entrypoint is `ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar app.jar"]`. `sh -c` is only there so `$JAVA_OPTS` gets expanded; `exec` makes `java` replace the shell and become PID 1, so ECS's SIGTERM reaches it and the app shuts down cleanly.
+
+Without `exec`, `java` ran as a child of `sh` (PID 7 in the logs). `sh` does not forward signals, so every stop waited out the 30 s stop timeout and ended in SIGKILL (exit code 137). That also stretched every deploy and every failed-task cleanup. Note that exit 137 is *not* an out-of-memory sign here: the task has 512 MB with the heap capped at `-Xmx256m`.
