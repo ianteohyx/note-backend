@@ -17,10 +17,12 @@ concurrency:
 
 env:
   AWS_REGION: ap-southeast-2
-  ECR_REPOSITORY: note-backend-app
-  ECS_CLUSTER: i-note-backend-cluster
-  ECS_SERVICE: note-app-backend-service-pfnhnv0h
-  ECS_TASK_FAMILY: note-app-backend
+  # Which stack to deploy to comes from repo Variables, so switching stacks needs no commit.
+  # Values are the Terraform outputs (terraform output github_actions_values).
+  ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+  ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+  ECS_SERVICE: ${{ vars.ECS_SERVICE }}
+  ECS_TASK_FAMILY: ${{ vars.ECS_TASK_FAMILY }}
   CONTAINER_NAME: note-backend
 
 jobs:

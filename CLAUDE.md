@@ -353,6 +353,7 @@ All `@ManyToOne` relations are `FetchType.LAZY` by default. Always use `JOIN FET
 
 `.github/workflows/ci-cd.yml`:
 - **Pull request:** `./mvnw -B test` only.
-- **Push to `main`:** tests, then (job `deploy`, GitHub environment `production`) build the image for `linux/amd64`, push it to ECR tagged with the commit SHA, copy the latest `note-app-backend` task definition with only the image replaced, and deploy it to the ECS service, waiting for it to be stable (rolling update 100/200).
+- **Push to `main`:** tests, then (job `deploy`, GitHub environment `production`) build the image for `linux/amd64`, push it to ECR tagged with the commit SHA, copy the latest task definition of the family in `ECS_TASK_FAMILY` with only the image replaced, and deploy it to the ECS service, waiting for it to be stable (rolling update 100/200).
 - **AWS access:** OIDC, no stored keys. The job assumes the role in the repo variable `AWS_DEPLOY_ROLE_ARN` (set under Settings → Secrets and variables → Actions → Variables). Env vars, secrets and sizing stay in the AWS task definition, not in the repo.
+- **Target stack:** the workflow reads four more repo Variables, so switching stacks needs no commit: `ECR_REPOSITORY`, `ECS_CLUSTER`, `ECS_SERVICE`, `ECS_TASK_FAMILY`. Their values are the `backend_workflow_env` output of the Terraform stack (`note-infra`). `CONTAINER_NAME` stays hard-coded as `note-backend`.
 - **Rollback:** point the ECS service at the previous task definition revision.
